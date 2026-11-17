@@ -18,6 +18,7 @@ Goの単一モジュールで構成するモジュラーモノリスです。今
 | Amazon DynamoDB | ユーザー情報・設定情報の保存 |
 | Amazon S3 | 行動履歴・分析結果・予測結果の保存 |
 | Amazon EventBridge | 行動分析・予測処理の定期実行 |
+| Amazon SQS | 非同期処理のためのメッセージキュー |
 | Amazon Cognito | 認証・アクセス制御 |
 | AWS IAM | AWSリソースへのアクセス権限管理 |
 | Amazon CloudWatch | ログの収集・監視 |
