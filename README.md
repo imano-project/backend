@@ -2,6 +2,50 @@
 
 Goの単一モジュールで構成するモジュラーモノリスです。今回は実行環境のみを用意し、業務API・分析・予測・認証は未実装です。
 
+## システム構成
+
+本プロジェクトでは、GoとEchoを使用したモジュラーモノリスアーキテクチャを採用します。
+
+現在はローカル環境での初期開発を進めており、将来的にAWSへのデプロイを想定しています。
+
+### 本番環境（想定）
+
+| サービス | 用途 |
+| --- | --- |
+| Amazon API Gateway（HTTP API） | APIリクエストの受付 |
+| AWS Lambda | バックエンド処理の実行 |
+| Amazon ECR | Lambda用コンテナイメージの管理 |
+| Amazon DynamoDB | ユーザー情報・設定情報の保存 |
+| Amazon S3 | 行動履歴・分析結果・予測結果の保存 |
+| Amazon EventBridge | 行動分析・予測処理の定期実行 |
+| Amazon Cognito | 認証・アクセス制御 |
+| AWS IAM | AWSリソースへのアクセス権限管理 |
+| Amazon CloudWatch | ログの収集・監視 |
+
+AWS Lambdaは以下の3系統で構成します。
+
+- `history`：行動履歴の保存、分析・予測結果の取得、空き時間の提案
+- `analyzer`：行動履歴の分析、行動予測の生成
+- `app`：ユーザー・場所・マイルール・カレンダー連携の管理
+
+API GatewayのHTTP APIは本番環境の設計方針です。現在のHTTP LambdaはREST APIのpayload v1に対応しており、HTTP APIのpayload v2への対応は今後行います。
+
+### 開発環境（現在の構成）
+
+| 技術・サービス | 用途 |
+| --- | --- |
+| Go + Echo | HTTP APIの実行 |
+| Docker Compose | ローカルコンテナの管理 |
+| DynamoDB Local | ユーザー情報・設定情報の保存 |
+| MinIO | 行動履歴・分析結果・予測結果の保存 |
+| AWS SDK for Go v2 | DynamoDB・S3互換ストレージへのアクセス |
+
+開発環境では、DynamoDB LocalとMinIOを使用してAWSのデータ保存機能をローカルで再現します。
+
+現在は最小構成での初期構築段階であり、APIや行動分析・予測機能は段階的に実装します。
+
+本番環境の構成は現時点の設計方針であり、開発状況に応じて変更する可能性があります。
+
 ## 構成
 
 - `cmd/history`：履歴系HTTP Lambdaの起動処理
