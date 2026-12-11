@@ -12,6 +12,9 @@ x-backend: &backend
 services:
   app:
     <<: *backend
+    environment:
+      HTTP_ADDR: :8080
+      LOCAL_ANONYMOUS_REGISTRATION: "true"
     build:
       context: ..
       args:
