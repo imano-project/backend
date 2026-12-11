@@ -34,19 +34,39 @@ func run() error {
 		return err
 	}
 	// Retry because Compose start order does not guarantee service readiness.
-	for _, table := range []string{cfg.HistoryTable, cfg.AnalysisTable, cfg.AppTable} {
+	tables := []struct {
+		name string
+		pk   string
+		sk   string
+	}{
+		{name: cfg.HistoryTable, pk: "PK", sk: "SK"},
+		{name: cfg.AnalysisTable, pk: "PK", sk: "SK"},
+		{name: cfg.AppTable, pk: "PK", sk: "SK"},
+		{name: cfg.UsersTable, pk: "userId"},
+		{name: cfg.UserGoogleAccountsTable, pk: "userId", sk: "googleSub"},
+		{name: cfg.PlacesTable, pk: "userId", sk: "placeId"},
+		{name: cfg.UserRulesTable, pk: "userId", sk: "ruleId"},
+	}
+	for _, table := range tables {
+		input := &dynamodb.CreateTableInput{
+			TableName:   sdk.String(table.name),
+			BillingMode: types.BillingModePayPerRequest,
+			AttributeDefinitions: []types.AttributeDefinition{
+				{AttributeName: sdk.String(table.pk), AttributeType: types.ScalarAttributeTypeS},
+			},
+			KeySchema: []types.KeySchemaElement{
+				{AttributeName: sdk.String(table.pk), KeyType: types.KeyTypeHash},
+			},
+		}
+		if table.sk != "" {
+			input.AttributeDefinitions = append(input.AttributeDefinitions,
+				types.AttributeDefinition{AttributeName: sdk.String(table.sk), AttributeType: types.ScalarAttributeTypeS})
+			input.KeySchema = append(input.KeySchema,
+				types.KeySchemaElement{AttributeName: sdk.String(table.sk), KeyType: types.KeyTypeRange})
+		}
+
 		err = retry(ctx, func() error {
-			_, err := clients.DynamoDB.CreateTable(ctx, &dynamodb.CreateTableInput{
-				TableName: sdk.String(table), BillingMode: types.BillingModePayPerRequest,
-				AttributeDefinitions: []types.AttributeDefinition{
-					{AttributeName: sdk.String("PK"), AttributeType: types.ScalarAttributeTypeS},
-					{AttributeName: sdk.String("SK"), AttributeType: types.ScalarAttributeTypeS},
-				},
-				KeySchema: []types.KeySchemaElement{
-					{AttributeName: sdk.String("PK"), KeyType: types.KeyTypeHash},
-					{AttributeName: sdk.String("SK"), KeyType: types.KeyTypeRange},
-				},
-			})
+			_, err := clients.DynamoDB.CreateTable(ctx, input)
 			var exists *types.ResourceInUseException
 			if errors.As(err, &exists) {
 				return nil
@@ -57,10 +77,10 @@ func run() error {
 			return err
 		}
 		if err := dynamodb.NewTableExistsWaiter(clients.DynamoDB).Wait(ctx,
-			&dynamodb.DescribeTableInput{TableName: sdk.String(table)}, 30*time.Second); err != nil {
+			&dynamodb.DescribeTableInput{TableName: input.TableName}, 30*time.Second); err != nil {
 			return err
 		}
-		log.Printf("table ready: %s", table)
+		log.Printf("table ready: %s", table.name)
 	}
 	err = retry(ctx, func() error {
 		_, err := clients.S3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: sdk.String(cfg.Bucket)})

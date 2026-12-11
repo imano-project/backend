@@ -25,7 +25,7 @@ func New() *echo.Echo {
 			return nil
 		},
 	}))
-	// Infrastructure liveness only; no business APIs are registered yet.
+	// Infrastructure liveness check.
 	e.GET("/healthz", func(c echo.Context) error { return c.NoContent(http.StatusOK) })
 	return e
 }
