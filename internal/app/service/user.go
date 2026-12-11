@@ -11,7 +11,7 @@ import (
 var ErrInvalidInstallationToken = errors.New("invalid installation token")
 
 type AnonymousUsers interface {
-	GetOrCreate(ctx context.Context, installationHash, newUserID string) (string, error)
+	GetOrCreate(ctx context.Context, installationHash string, generateUserID func() string) (string, error)
 }
 
 type Registration struct {
@@ -34,5 +34,5 @@ func (s *Registration) Register(ctx context.Context, installationToken string) (
 		return "", ErrInvalidInstallationToken
 	}
 	hash := sha256.Sum256(token)
-	return s.users.GetOrCreate(ctx, hex.EncodeToString(hash[:]), rand.Text())
+	return s.users.GetOrCreate(ctx, hex.EncodeToString(hash[:]), rand.Text)
 }
