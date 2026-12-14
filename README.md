@@ -2,6 +2,8 @@
 
 Go + Echo のバックエンドです。ローカルでは DynamoDB Local と MinIO を使います。現在、HTTP API は稼働確認用の `/healthz` を提供しています。
 
+[AWS構成・設計履歴](AWS_ARCHITECTURE.md)
+
 ## 使用バージョン
 
 | 技術 | バージョン |
