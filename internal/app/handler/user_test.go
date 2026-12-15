@@ -1,18 +1,40 @@
 package handler_test
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"io"
-	"mime"
+	"errors"
 	"net/http"
-	"os"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/imano-project/backend/internal/app/handler"
+	"github.com/imano-project/backend/internal/app/model"
+	"github.com/imano-project/backend/internal/app/service"
+	"github.com/imano-project/backend/internal/platform/httpserver"
 )
 
+type registrationStore func(context.Context, model.User, string) error
+
+func (store registrationStore) Create(ctx context.Context, user model.User, tokenHash string) error {
+	return store(ctx, user, tokenHash)
+}
+
 func TestRegisterContract(t *testing.T) {
-	t.Run("created", func(t *testing.T) {
+	t.Run("creates a new user on each unauthenticated request", func(t *testing.T) {
+		var storedUser model.User
+		var storedHash string
+		store := registrationStore(func(_ context.Context, user model.User, hash string) error {
+			storedUser, storedHash = user, hash
+			return nil
+		})
+		server := httpserver.New()
+		handler.RegisterLocalRoutes(server, service.NewRegistration(store))
+
 		type createdUser struct {
 			ID        string `json:"id"`
 			Token     string `json:"token"`
@@ -20,75 +42,56 @@ func TestRegisterContract(t *testing.T) {
 		}
 		var first, second createdUser
 		for _, result := range []*createdUser{&first, &second} {
-			requestRegistration(t, "TEST_REGISTER_BASE_URL", http.StatusCreated, result)
-			if strings.TrimSpace(result.ID) == "" || strings.TrimSpace(result.Token) == "" {
-				t.Fatal("expected non-empty id and token")
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/app/auth/register", nil))
+			checkRegistrationResponse(t, response, http.StatusCreated, result)
+			if result.ID == "" || result.Token == "" || result.ID != storedUser.ID {
+				t.Fatal("expected the stored user ID and a non-empty token")
 			}
-			if _, err := time.Parse(time.RFC3339Nano, result.CreatedAt); err != nil {
-				t.Fatal("expected createdAt in date-time format with a timezone")
+			createdAt, err := time.Parse(time.RFC3339Nano, result.CreatedAt)
+			if err != nil || !createdAt.Equal(storedUser.CreatedAt) {
+				t.Fatalf("createdAt = %q, want %s", result.CreatedAt, storedUser.CreatedAt)
+			}
+			hash := sha256.Sum256([]byte(result.Token))
+			if storedHash != hex.EncodeToString(hash[:]) {
+				t.Fatal("expected the store to receive the token hash")
 			}
 		}
-
-		if first.ID == second.ID {
-			t.Error("expected a distinct user ID for each registration")
-		}
-		if first.Token == second.Token {
-			t.Error("expected a distinct authentication token for each registration")
+		if first.ID == second.ID || first.Token == second.Token {
+			t.Fatal("expected a distinct ID and token for each registration")
 		}
 	})
 
-	t.Run("internal server error", func(t *testing.T) {
-		// Point this at a test server configured to fail user creation or token issuance.
+	t.Run("returns the documented error without internal details", func(t *testing.T) {
+		const cause = "database write failed"
+		store := registrationStore(func(context.Context, model.User, string) error {
+			return errors.New(cause)
+		})
+		server := httpserver.New()
+		handler.RegisterLocalRoutes(server, service.NewRegistration(store))
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/app/auth/register", nil))
+
 		var result struct {
 			Error   string `json:"error"`
 			Message string `json:"message"`
 		}
-		requestRegistration(t, "TEST_REGISTER_FAILURE_BASE_URL", http.StatusInternalServerError, &result)
-		if result.Error != "INTERNAL_SERVER_ERROR" {
-			t.Error("expected error code INTERNAL_SERVER_ERROR")
-		}
-		if strings.TrimSpace(result.Message) == "" {
-			t.Error("expected a non-empty error message")
+		checkRegistrationResponse(t, response, http.StatusInternalServerError, &result)
+		if result.Error != "INTERNAL_SERVER_ERROR" || result.Message == "" || strings.Contains(response.Body.String(), cause) {
+			t.Fatal("expected a public error code and message without internal details")
 		}
 	})
 }
 
-func requestRegistration(t *testing.T, endpointEnv string, wantStatus int, result any) {
+func checkRegistrationResponse(t *testing.T, response *httptest.ResponseRecorder, status int, destination any) {
 	t.Helper()
-	baseURL := strings.TrimSpace(os.Getenv(endpointEnv))
-	if baseURL == "" {
-		t.Skipf("set %s to run the registration contract test", endpointEnv)
+	if response.Code != status {
+		t.Fatalf("status = %d, want %d", response.Code, status)
 	}
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, strings.TrimRight(baseURL, "/")+"/app/auth/register", nil)
-	if err != nil {
-		t.Fatal(err)
+	if !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
+		t.Fatal("expected JSON response")
 	}
-	client := http.Client{
-		Timeout: 5 * time.Second,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != wantStatus {
-		t.Fatalf("POST /app/auth/register returned %d, want %d", resp.StatusCode, wantStatus)
-	}
-	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		t.Fatalf("expected application/json, got %q", resp.Header.Get("Content-Type"))
-	}
-	decoder := json.NewDecoder(resp.Body)
-	if err := decoder.Decode(result); err != nil {
-		t.Fatal("response does not match the expected JSON schema")
-	}
-	var extra json.RawMessage
-	if err := decoder.Decode(&extra); err != io.EOF {
-		t.Fatal("expected exactly one JSON value in the response")
+	if err := json.Unmarshal(response.Body.Bytes(), destination); err != nil {
+		t.Fatalf("invalid JSON response: %v", err)
 	}
 }

@@ -5,34 +5,31 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
+	"time"
+
+	"github.com/imano-project/backend/internal/app/model"
 )
 
-var ErrInvalidInstallationToken = errors.New("invalid installation token")
-
 type AnonymousUsers interface {
-	GetOrCreate(ctx context.Context, installationHash string, generateUserID func() string) (string, error)
+	Create(ctx context.Context, user model.User, tokenHash string) error
 }
 
 type Registration struct {
 	users AnonymousUsers
 }
 
-// NewRegistration はユーザーの保存先を受け取り、匿名登録サービスを作る。
 func NewRegistration(users AnonymousUsers) *Registration {
 	return &Registration{users: users}
 }
 
-// Register は端末トークンを検証してハッシュ化し、対応する匿名ユーザーの取得または作成を依頼する。
-func (s *Registration) Register(ctx context.Context, installationToken string) (string, error) {
-	// TODO(App Attest): 本番の匿名登録では、検証済みの鍵情報を登録処理に渡す。
-	if len(installationToken) != 64 {
-		return "", ErrInvalidInstallationToken
+// Register creates a new user and issues a bearer token whose hash is stored with the registration.
+func (s *Registration) Register(ctx context.Context) (model.User, string, error) {
+	token := rand.Text()
+	hash := sha256.Sum256([]byte(token))
+	now := time.Now().UTC()
+	user := model.User{ID: rand.Text(), CreatedAt: now, UpdatedAt: now}
+	if err := s.users.Create(ctx, user, hex.EncodeToString(hash[:])); err != nil {
+		return model.User{}, "", err
 	}
-	token, err := hex.DecodeString(installationToken)
-	if err != nil {
-		return "", ErrInvalidInstallationToken
-	}
-	hash := sha256.Sum256(token)
-	return s.users.GetOrCreate(ctx, hex.EncodeToString(hash[:]), rand.Text)
+	return user, token, nil
 }

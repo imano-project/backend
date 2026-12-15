@@ -7,5 +7,5 @@ import (
 
 // RegisterLocalRoutes は開発環境向けの匿名ユーザー登録ルートを登録する。
 func RegisterLocalRoutes(e *echo.Echo, registration *service.Registration) {
-	e.POST("/v1/users/anonymous", registerAnonymous(registration))
+	e.POST("/app/auth/register", registerAnonymous(registration))
 }
