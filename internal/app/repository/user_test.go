@@ -66,24 +66,6 @@ func TestAnonymousUsersDynamoDBLocal(t *testing.T) {
 			t.Fatalf("repeat after retry: id=%q err=%v", id, err)
 		}
 	})
-	t.Run("repair legacy mapping", func(t *testing.T) {
-		legacyID, legacyHash := rand.Text(), rand.Text()
-		item := mapKey(legacyHash)
-		item["user_id"] = &types.AttributeValueMemberS{Value: legacyID}
-		if _, err := db.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(repo.installationsTable), Item: item}); err != nil {
-			t.Fatal(err)
-		}
-		cleanup(t, repo.installationsTable, mapKey(legacyHash))
-		cleanup(t, repo.usersTable, userKey(legacyID))
-		if id, err := repo.GetOrCreate(ctx, legacyHash, unexpectedIDGeneration(t)); id != legacyID || err != nil {
-			t.Fatalf("legacy repair: id=%q err=%v", id, err)
-		}
-		user, err := db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(repo.usersTable), Key: userKey(legacyID), ConsistentRead: aws.Bool(true)})
-		if err != nil || len(user.Item) == 0 {
-			t.Fatalf("legacy user was not restored: %v", err)
-		}
-
-	})
 	t.Run("concurrent registration", func(t *testing.T) {
 		hash := rand.Text()
 		cleanup(t, repo.installationsTable, mapKey(hash))

@@ -37,7 +37,7 @@ func (r *AnonymousUsers) GetOrCreate(ctx context.Context, installationHash strin
 		return "", err
 	}
 	if userID != "" {
-		return r.restoreUser(ctx, userID)
+		return userID, nil
 	}
 
 	newUserID := generateUserID()
@@ -84,7 +84,7 @@ func (r *AnonymousUsers) GetOrCreate(ctx context.Context, installationHash strin
 			return "", readErr
 		}
 		if userID != "" {
-			return r.restoreUser(ctx, userID)
+			return userID, nil
 		}
 		if attempt == maxAttempts-1 || !hasTransactionConflict(canceled) {
 			return "", fmt.Errorf("create anonymous user transaction: %w", err)
@@ -128,49 +128,4 @@ func hasTransactionConflict(err *types.TransactionCanceledException) bool {
 		}
 	}
 	return false
-}
-
-// restoreUser は既存ユーザーを読み取り、旧実装で紐づけだけが残った場合に同じ ID で補う。
-func (r *AnonymousUsers) restoreUser(ctx context.Context, userID string) (string, error) {
-	result, err := r.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(r.usersTable),
-		Key: map[string]types.AttributeValue{
-			userIDAttribute: &types.AttributeValueMemberS{Value: userID},
-		},
-		ProjectionExpression: aws.String(userIDAttribute),
-		ConsistentRead:       aws.Bool(true),
-	})
-	if err != nil {
-		return "", fmt.Errorf("read anonymous user: %w", err)
-	}
-	if len(result.Item) != 0 {
-		return userID, nil
-	}
-
-	now := time.Now().UTC()
-	user := model.User{ID: userID, CreatedAt: now, UpdatedAt: now}
-	if err := r.ensureUser(ctx, user); err != nil {
-		return "", fmt.Errorf("save anonymous user: %w", err)
-	}
-	return userID, nil
-}
-
-// ensureUser はユーザーレコードが存在しない場合に作成する。
-func (r *AnonymousUsers) ensureUser(ctx context.Context, user model.User) error {
-	item, err := attributevalue.MarshalMap(user)
-	if err != nil {
-		return fmt.Errorf("marshal anonymous user: %w", err)
-	}
-	// TODO(App Attest): 検証済みの鍵情報を保存し、アサーション検証後の
-	// 署名カウンターは条件付き更新で進める。
-	_, err = r.db.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName:           aws.String(r.usersTable),
-		ConditionExpression: aws.String("attribute_not_exists(" + userIDAttribute + ")"),
-		Item:                item,
-	})
-	var exists *types.ConditionalCheckFailedException
-	if errors.As(err, &exists) {
-		return nil
-	}
-	return err
 }
