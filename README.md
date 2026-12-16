@@ -1,6 +1,6 @@
 # IMANO backend
 
-Go + Echo のバックエンドです。ローカルでは DynamoDB Local と MinIO を使います。現在、HTTP API は稼働確認用の `/healthz` を提供しています。
+Go + Echo のバックエンドです。ローカルでは DynamoDB Local と MinIO を使います。
 
 [AWS構成・設計履歴](AWS_ARCHITECTURE.md)
 
