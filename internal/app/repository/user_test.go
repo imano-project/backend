@@ -9,6 +9,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/imano-project/backend/internal/app/model"
@@ -78,4 +79,66 @@ func TestAnonymousUsersDynamoDBLocal(t *testing.T) {
 	if !ok || owner.Value != retryID {
 		t.Fatal("token was not linked to the newly created user")
 	}
+
+	t.Run("calendar state", func(t *testing.T) {
+		id, err := repo.UserIDByTokenHash(ctx, tokenHash)
+		if err != nil || id != retryID {
+			t.Fatalf("token lookup: %q, %v", id, err)
+		}
+		state := rand.Text()
+		key := map[string]types.AttributeValue{
+			"PK": &types.AttributeValueMemberS{Value: "CALENDAR_STATE#" + state},
+			"SK": &types.AttributeValueMemberS{Value: "USER"},
+		}
+		expires := now.Add(10 * time.Minute)
+		if err := repo.SaveCalendarState(ctx, state, id, expires); err != nil {
+			t.Fatal(err)
+		}
+		cleanup(t, repo.tokensTable, key)
+		result, err := db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(repo.tokensTable), Key: key, ConsistentRead: aws.Bool(true)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored struct {
+			UserID    string `dynamodbav:"userId"`
+			ExpiresAt int64  `dynamodbav:"expiresAt"`
+		}
+		if err := attributevalue.UnmarshalMap(result.Item, &stored); err != nil || stored.UserID != id || stored.ExpiresAt != expires.Unix() {
+			t.Fatalf("stored state: %+v, %v", stored, err)
+		}
+
+		calendar := NewCalendar(repo, "imano-user-google-accounts")
+		for _, want := range []string{id, ""} {
+			got, err := calendar.ConsumeCalendarState(ctx, state)
+			if err != nil || got != want {
+				t.Fatalf("consume: %q %v", got, err)
+			}
+		}
+		if err := repo.SaveCalendarState(ctx, state, id, now.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := calendar.ConsumeCalendarState(ctx, state); err != nil || got != "" {
+			t.Fatalf("expired: %q %v", got, err)
+		}
+		a := model.UserGoogleAccount{UserID: id, GoogleSub: rand.Text(), DisplayName: "Test", RefreshToken: []byte("encrypted"), ConnectedAt: now, UpdatedAt: now}
+		accountKey := userKey(id)
+		accountKey["googleSub"] = &types.AttributeValueMemberS{Value: a.GoogleSub}
+		cleanup(t, calendar.accountsTable, accountKey)
+		for i := 0; i < 2; i++ {
+			a.ConnectedAt = now.Add(time.Duration(i) * time.Second)
+			a.UpdatedAt = a.ConnectedAt
+			a.RefreshToken = []byte{byte(i)}
+			if err := calendar.SaveGoogleAccount(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result, err = db.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(calendar.accountsTable), Key: accountKey, ConsistentRead: aws.Bool(true)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved model.UserGoogleAccount
+		if err := attributevalue.UnmarshalMap(result.Item, &saved); err != nil || !saved.ConnectedAt.Equal(now) || !saved.UpdatedAt.Equal(a.UpdatedAt) || string(saved.RefreshToken) != string(a.RefreshToken) {
+			t.Fatal("wrong reconnected account", err)
+		}
+	})
 }

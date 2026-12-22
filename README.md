@@ -42,3 +42,18 @@ MinIO Console のログインには `.env` の `AWS_ACCESS_KEY_ID` と `AWS_SECR
 - `make lambda-build` で Lambda イメージをビルドします（デフォルトは arm64）。
 
 全コマンドは `make help` で確認できます。`make down-volumes` はローカルデータも削除します。
+
+### Googleカレンダー連携（ローカル開発）
+
+Google Cloud のウェブアプリ用 OAuth クライアントで、承認済みリダイレクト URI に `http://localhost:8080/app/calendar/callback` を登録します。
+次の値を `.env` に設定して app コンテナを再作成してください。
+
+- `GOOGLE_CLIENT_ID` と `GOOGLE_CLIENT_SECRET` は同じクライアントの値を使います。
+- `GOOGLE_REDIRECT_URI` は上記の登録値と完全に一致させます。
+- `GOOGLE_TOKEN_KEY` は `openssl rand -base64 32` で一度生成します。変更すると保存済みのリフレッシュトークンを復号できなくなります。
+
+1. `POST /app/auth/register` で取得したトークンを `Authorization: Bearer <token>` に設定して `GET /app/calendar/auth-url` を呼び出します。
+2. レスポンスの Cookie を保持した同じブラウザで `authUrl` に遷移します。ローカルではホスト名を `localhost` に統一し、プロキシ経由なら `Set-Cookie` も転送します。
+3. Google が `GET /app/calendar/callback` に戻ると、ブラウザの Cookie と有効期限10分の使い捨て state を照合します。予定の読み取り権限とプロフィールを確認し、ユーザーIDと Google の sub をキーに暗号化済みリフレッシュトークンを保存します。完了画面はブラウザに表示されます。
+
+未使用の state を自動削除するには `APP_TABLE` の `expiresAt` に TTL を設定してください。期限切れの判定は TTL の有無にかかわらず実行します。
