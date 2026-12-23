@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -33,7 +35,7 @@ func calendarAuthURL(calendar *service.Calendar) echo.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		c.SetCookie(&http.Cookie{Name: "calendar_state", Value: u.Query().Get("state"), Path: "/app/calendar/callback", HttpOnly: true, Secure: strings.HasPrefix(u.Query().Get("redirect_uri"), "https://"), SameSite: http.SameSiteLaxMode, MaxAge: 600})
+		c.SetCookie(calendarCookie(u.Query().Get("state"), calendar.SecureCallback()))
 		return c.JSON(http.StatusOK, struct {
 			AuthURL string `json:"authUrl"`
 		}{AuthURL: authURL})
@@ -47,12 +49,17 @@ func calendarCallback(calendar *service.Calendar) echo.HandlerFunc {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		state := c.QueryParam("state")
-		cookie, err := c.Cookie("calendar_state")
+		expected := calendarCookie(state, calendar.SecureCallback())
+		cookie, err := c.Cookie(expected.Name)
 		if err != nil || cookie.Value != state || state == "" {
 			return c.String(http.StatusBadRequest, "認証を開始したブラウザで、もう一度連携してください。")
 		}
-		c.SetCookie(&http.Cookie{Name: "calendar_state", Path: "/app/calendar/callback", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: c.IsTLS()})
 		err = calendar.Complete(c.Request().Context(), state, c.QueryParam("code"), c.QueryParam("error"))
+		if !errors.Is(err, service.ErrCalendarConfig) {
+			expected.Value = ""
+			expected.MaxAge = -1
+			c.SetCookie(expected)
+		}
 		switch {
 		case err == nil:
 			return c.String(http.StatusOK, "Googleカレンダーとの連携が完了しました。この画面を閉じてください。")
@@ -67,5 +74,14 @@ func calendarCallback(calendar *service.Calendar) echo.HandlerFunc {
 		default:
 			return c.String(http.StatusInternalServerError, "カレンダー連携情報を保存できませんでした。")
 		}
+	}
+}
+
+func calendarCookie(state string, secure bool) *http.Cookie {
+	digest := sha256.Sum256([]byte(state))
+	return &http.Cookie{
+		Name:  "calendar_state_" + hex.EncodeToString(digest[:16]),
+		Value: state, Path: "/app/calendar/callback", MaxAge: 600,
+		HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,
 	}
 }

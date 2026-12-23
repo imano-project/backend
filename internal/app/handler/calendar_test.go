@@ -3,6 +3,7 @@ package handler_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,10 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+var testKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+
 type calendarStore struct {
+	states map[string]bool
 	service.CalendarStore
 	state, owner string
 	expires      time.Time
@@ -35,6 +39,10 @@ func (s *calendarStore) SaveCalendarState(_ context.Context, state, id string, e
 	if s.fail {
 		return errors.New("internal storage error")
 	}
+	if s.states == nil {
+		s.states = make(map[string]bool)
+	}
+	s.states[state] = true
 	s.state, s.owner, s.expires = state, id, expires
 	return nil
 }
@@ -56,7 +64,7 @@ func TestCalendarAuthURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &calendarStore{fail: tc.fail}
 			server := echo.New()
-			handler.RegisterCalendarRoutes(server, service.NewCalendar(store, tc.client, redirect, "", ""))
+			handler.RegisterCalendarRoutes(server, service.NewCalendar(store, tc.client, redirect, "secret", testKey))
 			req := httptest.NewRequest(http.MethodGet, "/app/calendar/auth-url", nil)
 			req.Header.Set("Authorization", tc.auth)
 			rec := httptest.NewRecorder()
@@ -86,7 +94,7 @@ func TestCalendarAuthURL(t *testing.T) {
 			if store.owner != "user" || store.state == "" || store.expires.Before(start.Add(10*time.Minute)) || store.expires.After(time.Now().Add(10*time.Minute)) {
 				t.Fatal("invalid saved state")
 			}
-			for key, want := range map[string]string{"client_id": "client", "redirect_uri": redirect, "state": store.state, "response_type": "code", "access_type": "offline", "prompt": "consent", "scope": "openid profile https://www.googleapis.com/auth/calendar.events.readonly"} {
+			for key, want := range map[string]string{"client_id": "client", "redirect_uri": redirect, "state": store.state, "response_type": "code", "access_type": "offline", "prompt": "consent", "scope": "openid https://www.googleapis.com/auth/calendar.events"} {
 				if got := u.Query().Get(key); got != want {
 					t.Errorf("%s = %q, want %q", key, got, want)
 				}
@@ -96,17 +104,17 @@ func TestCalendarAuthURL(t *testing.T) {
 }
 
 func (s *calendarStore) ConsumeCalendarState(_ context.Context, state string) (string, error) {
-	if s.state != state {
+	if !s.states[state] {
 		return "", nil
 	}
-	s.state = ""
+	delete(s.states, state)
 	return "user", nil
 }
 
 func TestCalendarCallback(t *testing.T) {
 	store := &calendarStore{}
 	server := echo.New()
-	handler.RegisterCalendarRoutes(server, service.NewCalendar(store, "client", "http://localhost:8080/app/calendar/callback", "", ""))
+	handler.RegisterCalendarRoutes(server, service.NewCalendar(store, "client", "http://localhost:8080/app/calendar/callback", "secret", testKey))
 	auth := httptest.NewRequest("GET", "/app/calendar/auth-url", nil)
 	auth.Header.Set("Authorization", "Bearer valid")
 	rec := httptest.NewRecorder()
@@ -126,5 +134,50 @@ func TestCalendarCallback(t *testing.T) {
 		if rec.Code != want || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("callback %d: got %d, want %d", i, rec.Code, want)
 		}
+	}
+}
+
+func TestCalendarTabs(t *testing.T) {
+	server := echo.New()
+	handler.RegisterCalendarRoutes(server, service.NewCalendar(&calendarStore{}, "client", "https://example.com/app/calendar/callback", "secret", testKey))
+	var cookies []*http.Cookie
+	for range 2 {
+		req := httptest.NewRequest("GET", "/app/calendar/auth-url", nil)
+		req.Header.Set("Authorization", "Bearer valid")
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		cookies = append(cookies, rec.Result().Cookies()...)
+	}
+	if len(cookies) != 2 || cookies[0].Name == cookies[1].Name {
+		t.Fatal("expected independent state cookies")
+	}
+	for i, tab := range cookies {
+		req := httptest.NewRequest("GET", "/app/calendar/callback?error=access_denied&state="+tab.Value, nil)
+		for _, cookie := range cookies[i:] {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		deleted := rec.Result().Cookies()
+		if rec.Code != 403 || len(deleted) != 1 || deleted[0].Name != tab.Name || deleted[0].MaxAge >= 0 || !tab.Secure || !deleted[0].Secure {
+			t.Fatalf("wrong callback or cookie for tab %d", i)
+		}
+	}
+}
+
+func TestInvalidCalendarConfig(t *testing.T) {
+	for _, tc := range []struct{ name, secret, key string }{
+		{"blank secret", " ", testKey}, {"empty key", "secret", ""}, {"bad encoding", "secret", "!!!"}, {"bad length", "secret", "YQ=="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &calendarStore{states: map[string]bool{"pending": true}}
+			calendar := service.NewCalendar(store, "id", "http://localhost/callback", tc.secret, tc.key)
+			if _, err := calendar.AuthURL(context.Background(), "valid"); !errors.Is(err, service.ErrCalendarConfig) || store.state != "" {
+				t.Fatal("invalid config allowed authentication")
+			}
+			if err := calendar.Complete(context.Background(), "pending", "code", ""); !errors.Is(err, service.ErrCalendarConfig) || !store.states["pending"] {
+				t.Fatal("invalid config consumed state")
+			}
+		})
 	}
 }

@@ -30,7 +30,9 @@ func main() {
 		}
 		users := repository.NewAnonymousUsers(clients.DynamoDB, cfg.AppTable, cfg.UsersTable)
 		handler.RegisterLocalRoutes(server, service.NewRegistration(users))
-		handler.RegisterCalendarRoutes(server, service.NewCalendar(repository.NewCalendar(users, cfg.UserGoogleAccountsTable), cfg.GoogleClientID, cfg.GoogleRedirectURI, cfg.GoogleClientSecret, cfg.GoogleTokenKey))
+		calendarRepo := repository.NewCalendar(users, cfg.UserGoogleAccountsTable)
+		calendar := service.NewCalendar(calendarRepo, cfg.GoogleClientID, cfg.GoogleRedirectURI, cfg.GoogleClientSecret, cfg.GoogleTokenKey)
+		handler.RegisterCalendarRoutes(server, calendar)
 	}
 
 	if err := httpserver.Run(server, cfg.HTTPAddress); err != nil {

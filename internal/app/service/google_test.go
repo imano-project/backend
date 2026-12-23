@@ -42,7 +42,9 @@ func TestCompleteCalendar(t *testing.T) {
 		name, state, denied, scope string
 		want                       error
 	}{
-		{"success", "valid", "", calendarScope, nil},
+		{"success", "valid", "", "openid " + calendarScope, nil},
+		{"read only", "valid", "", "openid https://www.googleapis.com/auth/calendar.events.readonly", ErrCalendarDenied},
+		{"missing openid", "valid", "", calendarScope, ErrCalendarDenied},
 		{"invalid", "bad", "", "", ErrCalendarState},
 		{"cancel", "valid", "access_denied", "", ErrCalendarDenied},
 		{"missing permission", "valid", "", "openid", ErrCalendarDenied},
@@ -67,7 +69,7 @@ func TestCompleteCalendar(t *testing.T) {
 					if req.Header.Get("Authorization") != "Bearer access" {
 						t.Fatal("missing access token")
 					}
-					body = `{"sub":"sub","name":"Name"}`
+					body = `{"sub":"sub"}`
 				default:
 					t.Fatal("unexpected endpoint")
 				}
@@ -83,7 +85,7 @@ func TestCompleteCalendar(t *testing.T) {
 				}
 				return
 			}
-			if a == nil || a.UserID != "user" || a.GoogleSub != "sub" || a.DisplayName != "Name" {
+			if a == nil || a.UserID != "user" || a.GoogleSub != "sub" {
 				t.Fatal("wrong account")
 			}
 			block, _ := aes.NewCipher(key)

@@ -3,16 +3,18 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
-	"github.com/imano-project/backend/internal/app/model"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/imano-project/backend/internal/app/model"
 )
 
 var ErrUnauthorized = errors.New("unauthorized")
 
-const calendarScope = "https://www.googleapis.com/auth/calendar.events.readonly"
+const calendarScope = "https://www.googleapis.com/auth/calendar.events"
 
 type CalendarStore interface {
 	ConsumeCalendarState(context.Context, string) (string, error)
@@ -43,10 +45,8 @@ func (s *Calendar) AuthURL(ctx context.Context, token string) (string, error) {
 		return "", ErrUnauthorized
 	}
 
-	redirect, err := url.Parse(s.redirectURI)
-	if strings.TrimSpace(s.clientID) == "" || err != nil || redirect.Hostname() == "" || redirect.User != nil || strings.Contains(s.redirectURI, "#") ||
-		(redirect.Scheme != "https" && !(redirect.Scheme == "http" && (redirect.Hostname() == "localhost" || redirect.Hostname() == "127.0.0.1"))) {
-		return "", errors.New("invalid Google OAuth configuration")
+	if _, err := s.validateConfig(); err != nil {
+		return "", err
 	}
 
 	state := rand.Text()
@@ -57,10 +57,33 @@ func (s *Calendar) AuthURL(ctx context.Context, token string) (string, error) {
 		"client_id":     {s.clientID},
 		"redirect_uri":  {s.redirectURI},
 		"response_type": {"code"},
-		"scope":         {"openid profile " + calendarScope},
+		"scope":         {"openid " + calendarScope},
 		"access_type":   {"offline"},
 		"prompt":        {"consent"},
 		"state":         {state},
 	}
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + params.Encode(), nil
+}
+
+func (s *Calendar) validateConfig() ([]byte, error) {
+	if strings.TrimSpace(s.clientID) == "" || strings.TrimSpace(s.secret) == "" {
+		return nil, ErrCalendarConfig
+	}
+	redirect, err := url.Parse(s.redirectURI)
+	if err != nil || redirect.Hostname() == "" || redirect.User != nil || strings.Contains(s.redirectURI, "#") {
+		return nil, ErrCalendarConfig
+	}
+	local := redirect.Hostname() == "localhost" || redirect.Hostname() == "127.0.0.1"
+	if redirect.Scheme != "https" && !(local && redirect.Scheme == "http") {
+		return nil, ErrCalendarConfig
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(s.key)
+	if err != nil || len(key) != 32 {
+		return nil, ErrCalendarConfig
+	}
+	return key, nil
+}
+
+func (s *Calendar) SecureCallback() bool {
+	return strings.HasPrefix(strings.ToLower(s.redirectURI), "https://")
 }

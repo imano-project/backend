@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -45,6 +44,10 @@ func (s *Calendar) Complete(ctx context.Context, state, code, oauthError string)
 	if state == "" || (code == "" && oauthError == "") {
 		return ErrCalendarState
 	}
+	key, err := s.validateConfig()
+	if err != nil {
+		return err
+	}
 	id, err := s.store.ConsumeCalendarState(ctx, state)
 	if err != nil {
 		return err
@@ -57,10 +60,6 @@ func (s *Calendar) Complete(ctx context.Context, state, code, oauthError string)
 	}
 	if oauthError != "" {
 		return ErrGoogle
-	}
-	key, err := base64.StdEncoding.DecodeString(s.key)
-	if err != nil || len(key) != 32 || s.secret == "" {
-		return ErrCalendarConfig
 	}
 
 	form := url.Values{
@@ -80,7 +79,8 @@ func (s *Calendar) Complete(ctx context.Context, state, code, oauthError string)
 	if err := googleJSON(req, &token); err != nil {
 		return err
 	}
-	if !slices.Contains(strings.Fields(token.Scope), calendarScope) {
+	scopes := strings.Fields(token.Scope)
+	if !slices.Contains(scopes, "openid") || !slices.Contains(scopes, calendarScope) {
 		return ErrCalendarDenied
 	}
 	if token.Access == "" || token.Refresh == "" {
@@ -92,14 +92,13 @@ func (s *Calendar) Complete(ctx context.Context, state, code, oauthError string)
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token.Access)
-	var profile struct {
-		Sub  string `json:"sub"`
-		Name string `json:"name"`
+	var identity struct {
+		Sub string `json:"sub"`
 	}
-	if err := googleJSON(req, &profile); err != nil {
+	if err := googleJSON(req, &identity); err != nil {
 		return err
 	}
-	if profile.Sub == "" {
+	if identity.Sub == "" {
 		return ErrGoogle
 	}
 
@@ -112,9 +111,9 @@ func (s *Calendar) Complete(ctx context.Context, state, code, oauthError string)
 		return err
 	}
 	// 暗号文を別のユーザーや Google アカウントに移しても復号できないようにする。
-	encrypted := gcm.Seal(nil, nil, []byte(token.Refresh), []byte(id+"\x00"+profile.Sub))
+	encrypted := gcm.Seal(nil, nil, []byte(token.Refresh), []byte(id+"\x00"+identity.Sub))
 	now := time.Now().UTC()
 	return s.store.SaveGoogleAccount(ctx, model.UserGoogleAccount{
-		UserID: id, GoogleSub: profile.Sub, DisplayName: profile.Name, RefreshToken: encrypted, ConnectedAt: now, UpdatedAt: now,
+		UserID: id, GoogleSub: identity.Sub, RefreshToken: encrypted, ConnectedAt: now, UpdatedAt: now,
 	})
 }

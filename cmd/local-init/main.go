@@ -82,6 +82,9 @@ func run() error {
 		}
 		log.Printf("table ready: %s", table.name)
 	}
+	if err := ensureStateTTL(ctx, clients.DynamoDB, cfg.AppTable); err != nil {
+		return err
+	}
 	err = retry(ctx, func() error {
 		_, err := clients.S3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: sdk.String(cfg.Bucket)})
 		var apiErr smithy.APIError
@@ -109,5 +112,29 @@ func retry(ctx context.Context, fn func() error) error {
 			return errors.Join(ctx.Err(), err)
 		case <-time.After(2 * time.Second):
 		}
+	}
+}
+
+func ensureStateTTL(ctx context.Context, db *dynamodb.Client, table string) error {
+	const attribute = "expiresAt"
+	result, err := db.DescribeTimeToLive(ctx, &dynamodb.DescribeTimeToLiveInput{TableName: sdk.String(table)})
+	if err != nil {
+		return err
+	}
+	ttl := result.TimeToLiveDescription
+	if ttl == nil {
+		return errors.New("missing TTL description for app table")
+	}
+	switch ttl.TimeToLiveStatus {
+	case types.TimeToLiveStatusEnabled, types.TimeToLiveStatusEnabling:
+		if sdk.ToString(ttl.AttributeName) != attribute {
+			return errors.New("app table TTL already uses another attribute")
+		}
+		return nil
+	case types.TimeToLiveStatusDisabled:
+		_, err = db.UpdateTimeToLive(ctx, &dynamodb.UpdateTimeToLiveInput{TableName: sdk.String(table), TimeToLiveSpecification: &types.TimeToLiveSpecification{AttributeName: sdk.String(attribute), Enabled: sdk.Bool(true)}})
+		return err
+	default:
+		return errors.New("app table TTL is transitioning; retry initialization later")
 	}
 }

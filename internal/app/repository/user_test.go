@@ -85,13 +85,14 @@ func TestAnonymousUsersDynamoDBLocal(t *testing.T) {
 		if err != nil || id != retryID {
 			t.Fatalf("token lookup: %q, %v", id, err)
 		}
+		calendar := NewCalendar(repo, "imano-user-google-accounts")
 		state := rand.Text()
 		key := map[string]types.AttributeValue{
 			"PK": &types.AttributeValueMemberS{Value: "CALENDAR_STATE#" + state},
 			"SK": &types.AttributeValueMemberS{Value: "USER"},
 		}
 		expires := now.Add(10 * time.Minute)
-		if err := repo.SaveCalendarState(ctx, state, id, expires); err != nil {
+		if err := calendar.SaveCalendarState(ctx, state, id, expires); err != nil {
 			t.Fatal(err)
 		}
 		cleanup(t, repo.tokensTable, key)
@@ -107,20 +108,19 @@ func TestAnonymousUsersDynamoDBLocal(t *testing.T) {
 			t.Fatalf("stored state: %+v, %v", stored, err)
 		}
 
-		calendar := NewCalendar(repo, "imano-user-google-accounts")
 		for _, want := range []string{id, ""} {
 			got, err := calendar.ConsumeCalendarState(ctx, state)
 			if err != nil || got != want {
 				t.Fatalf("consume: %q %v", got, err)
 			}
 		}
-		if err := repo.SaveCalendarState(ctx, state, id, now.Add(-time.Minute)); err != nil {
+		if err := calendar.SaveCalendarState(ctx, state, id, now.Add(-time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := calendar.ConsumeCalendarState(ctx, state); err != nil || got != "" {
 			t.Fatalf("expired: %q %v", got, err)
 		}
-		a := model.UserGoogleAccount{UserID: id, GoogleSub: rand.Text(), DisplayName: "Test", RefreshToken: []byte("encrypted"), ConnectedAt: now, UpdatedAt: now}
+		a := model.UserGoogleAccount{UserID: id, GoogleSub: rand.Text(), RefreshToken: []byte("encrypted"), ConnectedAt: now, UpdatedAt: now}
 		accountKey := userKey(id)
 		accountKey["googleSub"] = &types.AttributeValueMemberS{Value: a.GoogleSub}
 		cleanup(t, calendar.accountsTable, accountKey)
