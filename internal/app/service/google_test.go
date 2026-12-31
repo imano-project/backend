@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/imano-project/backend/internal/app/model"
 )
@@ -23,15 +24,18 @@ type callbackStore struct {
 	saved *model.UserGoogleAccount
 }
 
-func (s *callbackStore) ConsumeCalendarState(_ context.Context, state string) (string, error) {
-	if state == "valid" {
-		return "user", nil
+func (s *callbackStore) UserIDByTokenHash(context.Context, string) (string, error) {
+	return "user", nil
+}
+func (s *callbackStore) ConsumeCalendarState(_ context.Context, state, id string) (string, error) {
+	if state == "valid" && id == "user" {
+		return "verifier", nil
 	}
 	return "", nil
 }
-func (s *callbackStore) SaveGoogleAccount(_ context.Context, a model.UserGoogleAccount) error {
+func (s *callbackStore) SaveGoogleAccount(_ context.Context, a model.UserGoogleAccount) (time.Time, error) {
 	s.saved = &a
-	return nil
+	return a.ConnectedAt, nil
 }
 
 func TestCompleteCalendar(t *testing.T) {
@@ -39,16 +43,16 @@ func TestCompleteCalendar(t *testing.T) {
 	old := googleClient
 	t.Cleanup(func() { googleClient = old })
 	for _, tc := range []struct {
-		name, state, denied, scope string
-		want                       error
+		name, state, scope string
+		want               error
 	}{
-		{"success", "valid", "", "openid " + calendarScope, nil},
-		{"read only", "valid", "", "openid https://www.googleapis.com/auth/calendar.events.readonly", ErrCalendarDenied},
-		{"missing openid", "valid", "", calendarScope, ErrCalendarDenied},
-		{"invalid", "bad", "", "", ErrCalendarState},
-		{"cancel", "valid", "access_denied", "", ErrCalendarDenied},
-		{"missing permission", "valid", "", "openid", ErrCalendarDenied},
-		{"exchange failed", "valid", "", "", ErrGoogle},
+		{"success", "valid", "openid " + calendarScope, nil},
+		{"invalid grant", "valid", "", ErrCalendarState},
+		{"read only", "valid", "openid https://www.googleapis.com/auth/calendar.events.readonly", ErrCalendarDenied},
+		{"missing openid", "valid", calendarScope, ErrCalendarDenied},
+		{"invalid", "bad", "", ErrCalendarState},
+		{"missing permission", "valid", "openid", ErrCalendarDenied},
+		{"exchange failed", "valid", "", ErrGoogle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &callbackStore{}
@@ -58,13 +62,16 @@ func TestCompleteCalendar(t *testing.T) {
 				var body string
 				switch req.URL.String() {
 				case "https://oauth2.googleapis.com/token":
-					if tc.denied != "" || tc.state != "valid" || req.Method != "POST" || req.FormValue("code") != "test-code" || req.FormValue("client_secret") != "secret" || req.FormValue("redirect_uri") != s.redirectURI {
+					if req.FormValue("code_verifier") != "verifier" || tc.state != "valid" || req.Method != "POST" || req.FormValue("code") != "test-code" || req.FormValue("client_secret") != "secret" || req.FormValue("redirect_uri") != s.redirectURI {
 						t.Fatal("unexpected exchange")
 					}
 					if tc.scope == "" {
 						status = 400
 					}
 					body = `{"access_token":"access","refresh_token":"refresh","scope":"` + tc.scope + `"}`
+					if tc.name == "invalid grant" {
+						body = `{"error":"invalid_grant"}`
+					}
 				case "https://openidconnect.googleapis.com/v1/userinfo":
 					if req.Header.Get("Authorization") != "Bearer access" {
 						t.Fatal("missing access token")
@@ -75,7 +82,8 @@ func TestCompleteCalendar(t *testing.T) {
 				}
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
-			if err := s.Complete(context.Background(), tc.state, "test-code", tc.denied); !errors.Is(err, tc.want) {
+			connection, err := s.Complete(context.Background(), "token", tc.state, "test-code")
+			if !errors.Is(err, tc.want) {
 				t.Fatal(err)
 			}
 			a := store.saved
@@ -85,7 +93,7 @@ func TestCompleteCalendar(t *testing.T) {
 				}
 				return
 			}
-			if a == nil || a.UserID != "user" || a.GoogleSub != "sub" {
+			if a == nil || a.UserID != "user" || a.GoogleSub != "sub" || !connection.ConnectedAt.Equal(a.ConnectedAt) {
 				t.Fatal("wrong account")
 			}
 			block, _ := aes.NewCipher(key)

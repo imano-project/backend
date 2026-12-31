@@ -92,7 +92,7 @@ func TestAnonymousUsersDynamoDBLocal(t *testing.T) {
 			"SK": &types.AttributeValueMemberS{Value: "USER"},
 		}
 		expires := now.Add(10 * time.Minute)
-		if err := calendar.SaveCalendarState(ctx, state, id, expires); err != nil {
+		if err := calendar.SaveCalendarState(ctx, state, id, "verifier", expires); err != nil {
 			t.Fatal(err)
 		}
 		cleanup(t, repo.tokensTable, key)
@@ -108,16 +108,19 @@ func TestAnonymousUsersDynamoDBLocal(t *testing.T) {
 			t.Fatalf("stored state: %+v, %v", stored, err)
 		}
 
-		for _, want := range []string{id, ""} {
-			got, err := calendar.ConsumeCalendarState(ctx, state)
+		if got, err := calendar.ConsumeCalendarState(ctx, state, "other"); err != nil || got != "" {
+			t.Fatal("wrong owner consumed state", err)
+		}
+		for _, want := range []string{"verifier", ""} {
+			got, err := calendar.ConsumeCalendarState(ctx, state, id)
 			if err != nil || got != want {
 				t.Fatalf("consume: %q %v", got, err)
 			}
 		}
-		if err := calendar.SaveCalendarState(ctx, state, id, now.Add(-time.Minute)); err != nil {
+		if err := calendar.SaveCalendarState(ctx, state, id, "verifier", now.Add(-time.Minute)); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := calendar.ConsumeCalendarState(ctx, state); err != nil || got != "" {
+		if got, err := calendar.ConsumeCalendarState(ctx, state, id); err != nil || got != "" {
 			t.Fatalf("expired: %q %v", got, err)
 		}
 		a := model.UserGoogleAccount{UserID: id, GoogleSub: rand.Text(), RefreshToken: []byte("encrypted"), ConnectedAt: now, UpdatedAt: now}
@@ -128,7 +131,7 @@ func TestAnonymousUsersDynamoDBLocal(t *testing.T) {
 			a.ConnectedAt = now.Add(time.Duration(i) * time.Second)
 			a.UpdatedAt = a.ConnectedAt
 			a.RefreshToken = []byte{byte(i)}
-			if err := calendar.SaveGoogleAccount(ctx, a); err != nil {
+			if connected, err := calendar.SaveGoogleAccount(ctx, a); err != nil || !connected.Equal(now) {
 				t.Fatal(err)
 			}
 		}

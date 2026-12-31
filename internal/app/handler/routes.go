@@ -11,6 +11,6 @@ func RegisterLocalRoutes(e *echo.Echo, registration *service.Registration) {
 }
 
 func RegisterCalendarRoutes(e *echo.Echo, calendar *service.Calendar) {
-	e.GET("/app/calendar/callback", calendarCallback(calendar))
+	e.POST("/app/calendar/callback", calendarCallback(calendar))
 	e.GET("/app/calendar/auth-url", calendarAuthURL(calendar))
 }

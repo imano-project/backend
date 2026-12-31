@@ -1,87 +1,81 @@
 package handler
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
-	"net/url"
 	"strings"
+	"time"
 
 	"github.com/imano-project/backend/internal/app/service"
 	"github.com/labstack/echo/v4"
 )
 
+func bearerToken(c echo.Context) string {
+	fields := strings.Fields(c.Request().Header.Get(echo.HeaderAuthorization))
+	if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") {
+		return fields[1]
+	}
+	return ""
+}
+
+func calendarError(status int, code, message string) *echo.HTTPError {
+	return echo.NewHTTPError(status, map[string]string{"error": code, "message": message})
+}
+
 func calendarAuthURL(calendar *service.Calendar) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-		fields := strings.Fields(c.Request().Header.Get(echo.HeaderAuthorization))
-		var token string
-		if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") {
-			token = fields[1]
-		}
-		authURL, err := calendar.AuthURL(c.Request().Context(), token)
+		authURL, err := calendar.AuthURL(c.Request().Context(), bearerToken(c))
 		if errors.Is(err, service.ErrUnauthorized) {
-			return echo.NewHTTPError(http.StatusUnauthorized, map[string]string{
-				"error": "UNAUTHORIZED", "message": "認証に失敗しました",
-			})
+			return calendarError(401, "UNAUTHORIZED", "認証に失敗しました")
 		}
 		if err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, map[string]string{
-				"error": "INTERNAL_SERVER_ERROR", "message": "認証URLの生成に失敗しました",
-			}).SetInternal(err)
+			return calendarError(500, "INTERNAL_SERVER_ERROR", "認証URLの生成に失敗しました").SetInternal(err)
 		}
-		u, err := url.Parse(authURL)
-		if err != nil {
-			return err
-		}
-		c.SetCookie(calendarCookie(u.Query().Get("state"), calendar.SecureCallback()))
 		return c.JSON(http.StatusOK, struct {
 			AuthURL string `json:"authUrl"`
-		}{AuthURL: authURL})
+		}{authURL})
 	}
 }
 
-func calendarCallback(calendar *service.Calendar) echo.HandlerFunc {
+type calendarCompleter interface {
+	Complete(ctx context.Context, bearer, state, code string) (service.CalendarConnection, error)
+}
+
+func calendarCallback(calendar calendarCompleter) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		h := c.Response().Header()
-		h.Set(echo.HeaderCacheControl, "no-store")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		state := c.QueryParam("state")
-		expected := calendarCookie(state, calendar.SecureCallback())
-		cookie, err := c.Cookie(expected.Name)
-		if err != nil || cookie.Value != state || state == "" {
-			return c.String(http.StatusBadRequest, "認証を開始したブラウザで、もう一度連携してください。")
+		c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+		token := bearerToken(c)
+		if token == "" {
+			return calendarError(401, "UNAUTHORIZED", "認証に失敗しました")
 		}
-		err = calendar.Complete(c.Request().Context(), state, c.QueryParam("code"), c.QueryParam("error"))
-		if !errors.Is(err, service.ErrCalendarConfig) {
-			expected.Value = ""
-			expected.MaxAge = -1
-			c.SetCookie(expected)
+		var body struct {
+			Code  string `json:"code"`
+			State string `json:"state"`
 		}
+		req := c.Request()
+		decoder := json.NewDecoder(http.MaxBytesReader(c.Response(), req.Body, 16384))
+		if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF {
+			return calendarError(400, "BAD_REQUEST", "認可コードまたはstateが無効です")
+		}
+		connection, err := calendar.Complete(req.Context(), token, body.State, body.Code)
 		switch {
 		case err == nil:
-			return c.String(http.StatusOK, "Googleカレンダーとの連携が完了しました。この画面を閉じてください。")
+			return c.JSON(http.StatusOK, struct {
+				Connected   bool      `json:"connected"`
+				ConnectedAt time.Time `json:"connectedAt"`
+			}{true, connection.ConnectedAt})
+		case errors.Is(err, service.ErrUnauthorized):
+			return calendarError(401, "UNAUTHORIZED", "認証に失敗しました")
 		case errors.Is(err, service.ErrCalendarState):
-			return c.String(http.StatusBadRequest, "認証が無効または期限切れです。もう一度連携してください。")
-		case errors.Is(err, service.ErrCalendarDenied):
-			return c.String(http.StatusForbidden, "カレンダーへのアクセスが許可されませんでした。")
-		case errors.Is(err, service.ErrGoogle):
-			return c.String(http.StatusBadGateway, "Google認証に失敗しました。もう一度連携してください。")
-		case errors.Is(err, service.ErrCalendarConfig):
-			return c.String(http.StatusInternalServerError, "Google連携の設定が不足しています。")
+			return calendarError(400, "BAD_REQUEST", "認可コードまたはstateが無効です")
+		case errors.Is(err, service.ErrGoogle), errors.Is(err, service.ErrCalendarDenied):
+			return calendarError(502, "GOOGLE_AUTH_ERROR", "Googleアカウントとの連携に失敗しました")
 		default:
-			return c.String(http.StatusInternalServerError, "カレンダー連携情報を保存できませんでした。")
+			return calendarError(500, "INTERNAL_SERVER_ERROR", "Googleアカウントの連携情報の保存に失敗しました").SetInternal(err)
 		}
-	}
-}
-
-func calendarCookie(state string, secure bool) *http.Cookie {
-	digest := sha256.Sum256([]byte(state))
-	return &http.Cookie{
-		Name:  "calendar_state_" + hex.EncodeToString(digest[:16]),
-		Value: state, Path: "/app/calendar/callback", MaxAge: 600,
-		HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,
 	}
 }

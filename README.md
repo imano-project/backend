@@ -45,15 +45,24 @@ MinIO Console のログインには `.env` の `AWS_ACCESS_KEY_ID` と `AWS_SECR
 
 ### Googleカレンダー連携（ローカル開発）
 
-Google Cloud のウェブアプリ用 OAuth クライアントで、承認済みリダイレクト URI に `http://localhost:8080/app/calendar/callback` を登録します。
-次の値を `.env` に設定して app コンテナを再作成してください。
+Google Cloud のウェブアプリ用 OAuth クライアントに、アプリが受け取れる HTTPS の戻り先を登録します。Google はこの URL に GET で戻ります。`POST /app/calendar/callback` はその後にアプリが呼ぶ API です。
 
 - `GOOGLE_CLIENT_ID` と `GOOGLE_CLIENT_SECRET` は同じクライアントの値を使います。
-- `GOOGLE_REDIRECT_URI` は上記の登録値と完全に一致させます。
+- `GOOGLE_REDIRECT_URI` は登録値と完全に一致させます。ローカルではクライアント側に戻り先を用意してください。
 - `GOOGLE_TOKEN_KEY` は `openssl rand -base64 32` で一度生成します。変更すると保存済みのリフレッシュトークンを復号できなくなります。
 
-1. `POST /app/auth/register` で取得したトークンを `Authorization: Bearer <token>` に設定して `GET /app/calendar/auth-url` を呼び出します。
-2. レスポンスの Cookie を保持した同じブラウザで `authUrl` に遷移します。ローカルではホスト名を `localhost` に統一し、プロキシ経由なら `Set-Cookie` も転送します。
-3. Google が `GET /app/calendar/callback` に戻ると、ブラウザの Cookie と有効期限10分の使い捨て state を照合します。要求する権限は `openid` と `calendar.events`（予定の取得・追加・変更・削除）です。両方の許可を確認し、ユーザーIDと Google の sub をキーに暗号化済みリフレッシュトークンを保存します。完了画面はブラウザに表示されます。
+1. アプリが匿名登録で得た Bearer トークンで `GET /app/calendar/auth-url` を呼び、返された `authUrl` の state を認証ごとに保持します。
+2. iOS では `ASWebAuthenticationSession` で `authUrl` を開き、アプリに関連付けた HTTPS のホストとパスで認証結果を受け取ります。キャンセルや拒否の場合は処理を中止します。
+3. 戻り先と state が開始時の値に一致することを確認し、同じユーザーの Bearer トークンで次のリクエストを送ります。Cookie は不要です。
+
+```http
+POST /app/calendar/callback
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"code":"<Googleの認可コード>","state":"<開始時のstate>"}
+```
+
+バックエンドは所有者と有効期限（10分）を確認して state を一度だけ消費し、保存していた PKCE verifier でコードを交換します。権限は `openid` と `calendar.events` です。Google の sub とユーザーIDに紐付けて暗号化したリフレッシュトークンを保存します。成功時は `connected`（true）と `connectedAt`（初回連携日時）を JSON で返します。Googleアカウントのメールアドレスは要求・保存・返却しません。
 
 ローカルでは `local-init` が `APP_TABLE` の `expiresAt` に TTL を設定します。削除は非同期です。期限切れの判定は TTL の有無にかかわらず実行します。

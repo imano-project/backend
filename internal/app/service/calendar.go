@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"net/url"
@@ -17,10 +18,10 @@ var ErrUnauthorized = errors.New("unauthorized")
 const calendarScope = "https://www.googleapis.com/auth/calendar.events"
 
 type CalendarStore interface {
-	ConsumeCalendarState(context.Context, string) (string, error)
-	SaveGoogleAccount(context.Context, model.UserGoogleAccount) error
+	ConsumeCalendarState(ctx context.Context, state, userID string) (string, error)
+	SaveGoogleAccount(context.Context, model.UserGoogleAccount) (time.Time, error)
 	UserIDByTokenHash(context.Context, string) (string, error)
-	SaveCalendarState(ctx context.Context, state, userID string, expiresAt time.Time) error
+	SaveCalendarState(ctx context.Context, state, userID, verifier string, expiresAt time.Time) error
 }
 
 type Calendar struct {
@@ -33,7 +34,7 @@ func NewCalendar(store CalendarStore, clientID, redirectURI, secret, key string)
 	return &Calendar{store: store, clientID: clientID, redirectURI: redirectURI, secret: secret, key: key}
 }
 
-func (s *Calendar) AuthURL(ctx context.Context, token string) (string, error) {
+func (s *Calendar) userID(ctx context.Context, token string) (string, error) {
 	if token == "" {
 		return "", ErrUnauthorized
 	}
@@ -45,22 +46,36 @@ func (s *Calendar) AuthURL(ctx context.Context, token string) (string, error) {
 		return "", ErrUnauthorized
 	}
 
+	return userID, nil
+}
+
+func (s *Calendar) AuthURL(ctx context.Context, token string) (string, error) {
+	userID, err := s.userID(ctx, token)
+	if err != nil {
+		return "", err
+	}
 	if _, err := s.validateConfig(); err != nil {
 		return "", err
 	}
 
 	state := rand.Text()
-	if err := s.store.SaveCalendarState(ctx, state, userID, time.Now().Add(10*time.Minute)); err != nil {
+	var random [32]byte
+	rand.Read(random[:])
+	verifier := base64.RawURLEncoding.EncodeToString(random[:])
+	challenge := sha256.Sum256([]byte(verifier))
+	if err := s.store.SaveCalendarState(ctx, state, userID, verifier, time.Now().Add(10*time.Minute)); err != nil {
 		return "", err
 	}
 	params := url.Values{
-		"client_id":     {s.clientID},
-		"redirect_uri":  {s.redirectURI},
-		"response_type": {"code"},
-		"scope":         {"openid " + calendarScope},
-		"access_type":   {"offline"},
-		"prompt":        {"consent"},
-		"state":         {state},
+		"client_id":             {s.clientID},
+		"redirect_uri":          {s.redirectURI},
+		"response_type":         {"code"},
+		"scope":                 {"openid " + calendarScope},
+		"access_type":           {"offline"},
+		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
+		"code_challenge_method": {"S256"},
+		"prompt":                {"consent"},
+		"state":                 {state},
 	}
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + params.Encode(), nil
 }
@@ -82,8 +97,4 @@ func (s *Calendar) validateConfig() ([]byte, error) {
 		return nil, ErrCalendarConfig
 	}
 	return key, nil
-}
-
-func (s *Calendar) SecureCallback() bool {
-	return strings.HasPrefix(strings.ToLower(s.redirectURI), "https://")
 }

@@ -34,41 +34,53 @@ func googleJSON(req *http.Request, dst any) error {
 		return ErrGoogle
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(dst) != nil {
+	decoder := json.NewDecoder(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode == http.StatusBadRequest && req.Method == http.MethodPost {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if decoder.Decode(&failure) == nil && failure.Error == "invalid_grant" {
+			return ErrCalendarState
+		}
+		return ErrGoogle
+	}
+	if res.StatusCode != http.StatusOK || decoder.Decode(dst) != nil {
 		return ErrGoogle
 	}
 	return nil
 }
 
-func (s *Calendar) Complete(ctx context.Context, state, code, oauthError string) error {
-	if state == "" || (code == "" && oauthError == "") {
-		return ErrCalendarState
+type CalendarConnection struct {
+	ConnectedAt time.Time
+}
+
+func (s *Calendar) Complete(ctx context.Context, bearer, state, code string) (CalendarConnection, error) {
+	id, err := s.userID(ctx, bearer)
+	if err != nil {
+		return CalendarConnection{}, err
+	}
+	if strings.TrimSpace(state) == "" || strings.TrimSpace(code) == "" {
+		return CalendarConnection{}, ErrCalendarState
 	}
 	key, err := s.validateConfig()
 	if err != nil {
-		return err
+		return CalendarConnection{}, err
 	}
-	id, err := s.store.ConsumeCalendarState(ctx, state)
+	verifier, err := s.store.ConsumeCalendarState(ctx, state, id)
 	if err != nil {
-		return err
+		return CalendarConnection{}, err
 	}
-	if id == "" {
-		return ErrCalendarState
+	if verifier == "" {
+		return CalendarConnection{}, ErrCalendarState
 	}
-	if oauthError == "access_denied" {
-		return ErrCalendarDenied
-	}
-	if oauthError != "" {
-		return ErrGoogle
-	}
-
 	form := url.Values{
 		"client_id": {s.clientID}, "client_secret": {s.secret}, "redirect_uri": {s.redirectURI},
-		"grant_type": {"authorization_code"}, "code": {code},
+		"code_verifier": {verifier},
+		"grant_type":    {"authorization_code"}, "code": {code},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return err
+		return CalendarConnection{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var token struct {
@@ -77,43 +89,47 @@ func (s *Calendar) Complete(ctx context.Context, state, code, oauthError string)
 		Scope   string `json:"scope"`
 	}
 	if err := googleJSON(req, &token); err != nil {
-		return err
+		return CalendarConnection{}, err
 	}
 	scopes := strings.Fields(token.Scope)
 	if !slices.Contains(scopes, "openid") || !slices.Contains(scopes, calendarScope) {
-		return ErrCalendarDenied
+		return CalendarConnection{}, ErrCalendarDenied
 	}
 	if token.Access == "" || token.Refresh == "" {
-		return ErrGoogle
+		return CalendarConnection{}, ErrGoogle
 	}
 
 	req, err = http.NewRequestWithContext(ctx, http.MethodGet, "https://openidconnect.googleapis.com/v1/userinfo", nil)
 	if err != nil {
-		return err
+		return CalendarConnection{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token.Access)
 	var identity struct {
 		Sub string `json:"sub"`
 	}
 	if err := googleJSON(req, &identity); err != nil {
-		return err
+		return CalendarConnection{}, err
 	}
 	if identity.Sub == "" {
-		return ErrGoogle
+		return CalendarConnection{}, ErrGoogle
 	}
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return err
+		return CalendarConnection{}, err
 	}
 	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
-		return err
+		return CalendarConnection{}, err
 	}
 	// 暗号文を別のユーザーや Google アカウントに移しても復号できないようにする。
 	encrypted := gcm.Seal(nil, nil, []byte(token.Refresh), []byte(id+"\x00"+identity.Sub))
 	now := time.Now().UTC()
-	return s.store.SaveGoogleAccount(ctx, model.UserGoogleAccount{
+	connectedAt, err := s.store.SaveGoogleAccount(ctx, model.UserGoogleAccount{
 		UserID: id, GoogleSub: identity.Sub, RefreshToken: encrypted, ConnectedAt: now, UpdatedAt: now,
 	})
+	if err != nil {
+		return CalendarConnection{}, err
+	}
+	return CalendarConnection{ConnectedAt: connectedAt}, nil
 }

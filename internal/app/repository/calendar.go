@@ -24,7 +24,7 @@ func NewCalendar(users *AnonymousUsers, table string) *Calendar {
 }
 
 // SaveCalendarState はコールバックで照合する state とユーザーIDを保存する。
-func (r *Calendar) SaveCalendarState(ctx context.Context, state, userID string, expiresAt time.Time) error {
+func (r *Calendar) SaveCalendarState(ctx context.Context, state, userID, verifier string, expiresAt time.Time) error {
 	_, err := r.db.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName:           aws.String(r.tokensTable),
 		ConditionExpression: aws.String("attribute_not_exists(PK)"),
@@ -32,6 +32,7 @@ func (r *Calendar) SaveCalendarState(ctx context.Context, state, userID string, 
 			"PK":            &types.AttributeValueMemberS{Value: "CALENDAR_STATE#" + state},
 			"SK":            &types.AttributeValueMemberS{Value: "USER"},
 			userIDAttribute: &types.AttributeValueMemberS{Value: userID},
+			"codeVerifier":  &types.AttributeValueMemberS{Value: verifier},
 			"expiresAt":     &types.AttributeValueMemberN{Value: strconv.FormatInt(expiresAt.Unix(), 10)},
 		},
 	})
@@ -42,15 +43,15 @@ func (r *Calendar) SaveCalendarState(ctx context.Context, state, userID string, 
 }
 
 // DeleteItem の条件判定と削除を一度に行い、同じ state の再利用を防ぐ。
-func (r *Calendar) ConsumeCalendarState(ctx context.Context, state string) (string, error) {
+func (r *Calendar) ConsumeCalendarState(ctx context.Context, state, userID string) (string, error) {
 	out, err := r.db.DeleteItem(ctx, &dynamodb.DeleteItemInput{
 		TableName: aws.String(r.tokensTable),
 		Key: map[string]types.AttributeValue{
 			"PK": &types.AttributeValueMemberS{Value: "CALENDAR_STATE#" + state},
 			"SK": &types.AttributeValueMemberS{Value: "USER"},
 		},
-		ConditionExpression:       aws.String("expiresAt > :now"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":now": &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().Unix(), 10)}},
+		ConditionExpression:       aws.String("expiresAt > :now AND userId = :user AND attribute_exists(codeVerifier)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":user": &types.AttributeValueMemberS{Value: userID}, ":now": &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().Unix(), 10)}},
 		ReturnValues:              types.ReturnValueAllOld,
 	})
 	var invalid *types.ConditionalCheckFailedException
@@ -60,25 +61,36 @@ func (r *Calendar) ConsumeCalendarState(ctx context.Context, state string) (stri
 	if err != nil {
 		return "", fmt.Errorf("consume calendar state: %w", err)
 	}
-	id, ok := out.Attributes[userIDAttribute].(*types.AttributeValueMemberS)
+	verifier, ok := out.Attributes["codeVerifier"].(*types.AttributeValueMemberS)
 	if !ok {
-		return "", errors.New("missing calendar user")
+		return "", errors.New("missing code verifier")
 	}
-	return id.Value, nil
+	return verifier.Value, nil
 }
 
-func (r *Calendar) SaveGoogleAccount(ctx context.Context, a model.UserGoogleAccount) error {
+func (r *Calendar) SaveGoogleAccount(ctx context.Context, a model.UserGoogleAccount) (time.Time, error) {
 	item, err := attributevalue.MarshalMap(a)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	_, err = r.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+	out, err := r.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:        aws.String(r.accountsTable),
 		Key:              map[string]types.AttributeValue{"userId": item["userId"], "googleSub": item["googleSub"]},
+		ReturnValues:     types.ReturnValueUpdatedNew,
 		UpdateExpression: aws.String("SET refreshToken = :token, connectedAt = if_not_exists(connectedAt, :connected), updatedAt = :updated"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":token": item["refreshToken"], ":connected": item["connectedAt"], ":updated": item["updatedAt"],
 		},
 	})
-	return err
+	if err != nil {
+		return time.Time{}, err
+	}
+	var connected time.Time
+	if err := attributevalue.Unmarshal(out.Attributes["connectedAt"], &connected); err != nil {
+		return time.Time{}, err
+	}
+	if connected.IsZero() {
+		return time.Time{}, errors.New("missing connectedAt")
+	}
+	return connected, nil
 }
