@@ -62,16 +62,6 @@ func TestGoogleAccountTransferLocal(t *testing.T) {
 		}
 		return string(a.RefreshToken)
 	}
-	// 逆引き導入前に同じ Google アカウントが複数のユーザーに残っているケース。
-	for _, id := range []string{old, other} {
-		item, err := attributevalue.MarshalMap(account(id, sub, "stale", now))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(repo.accountsTable), Item: item}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	save := func(a model.UserGoogleAccount) {
 		t.Helper()
 		at, err := repo.SaveGoogleAccount(ctx, a)
@@ -81,8 +71,8 @@ func TestGoogleAccountTransferLocal(t *testing.T) {
 	}
 	save(account(current, sub, "new", now.Add(time.Minute)))
 	save(account(current, second, "independent", now))
-	if read(old, sub) != "" || read(other, sub) != "" || read(current, sub) != "new" {
-		t.Fatal("legacy duplicate remained")
+	if read(current, sub) != "new" || read(current, second) != "independent" {
+		t.Fatal("expected both Google accounts to be linked")
 	}
 	if _, err := repo.SaveGoogleAccount(ctx, account(old, sub, "", now)); err == nil || read(current, sub) != "new" {
 		t.Fatal("invalid transfer removed previous token")

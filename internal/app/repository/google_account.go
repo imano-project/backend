@@ -42,13 +42,9 @@ func (r *Calendar) SaveGoogleAccount(ctx context.Context, a model.UserGoogleAcco
 		return time.Time{}, fmt.Errorf("read Google owner: %w", err)
 	}
 	claim := &types.Put{TableName: aws.String(r.tokensTable)}
-	var previous []string
+	var previousUserID string
 	if len(out.Item) == 0 {
 		claim.ConditionExpression = aws.String("attribute_not_exists(PK)")
-		previous, err = r.legacyGoogleOwners(ctx, &a)
-		if err != nil {
-			return time.Time{}, err
-		}
 	} else {
 		var old googleOwner
 		if err := attributevalue.UnmarshalMap(out.Item, &old); err != nil {
@@ -62,7 +58,7 @@ func (r *Calendar) SaveGoogleAccount(ctx context.Context, a model.UserGoogleAcco
 		if old.UserID == a.UserID {
 			a.ConnectedAt = old.ConnectedAt
 		} else {
-			previous = []string{old.UserID}
+			previousUserID = old.UserID
 		}
 	}
 	claim.Item, err = attributevalue.MarshalMap(googleOwner{
@@ -80,10 +76,10 @@ func (r *Calendar) SaveGoogleAccount(ctx context.Context, a model.UserGoogleAcco
 		{Put: claim},
 		{Put: &types.Put{TableName: table, Item: account}},
 	}
-	for _, id := range previous {
+	if previousUserID != "" {
 		writes = append(writes, types.TransactWriteItem{Delete: &types.Delete{
 			TableName: table, Key: map[string]types.AttributeValue{
-				userIDAttribute: &types.AttributeValueMemberS{Value: id},
+				userIDAttribute: &types.AttributeValueMemberS{Value: previousUserID},
 				"googleSub":     account["googleSub"],
 			},
 		}})
@@ -93,33 +89,4 @@ func (r *Calendar) SaveGoogleAccount(ctx context.Context, a model.UserGoogleAcco
 		return time.Time{}, fmt.Errorf("transfer Google account: %w", err)
 	}
 	return a.ConnectedAt, nil
-}
-
-// 逆引きレコードがない場合だけ、旧形式の全連携先を取得する。トークンは読み出さない。
-func (r *Calendar) legacyGoogleOwners(ctx context.Context, a *model.UserGoogleAccount) ([]string, error) {
-	pages := dynamodb.NewScanPaginator(r.db, &dynamodb.ScanInput{
-		TableName: aws.String(r.accountsTable), ConsistentRead: aws.Bool(true),
-		ProjectionExpression:      aws.String("userId, connectedAt"),
-		FilterExpression:          aws.String("googleSub = :sub"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":sub": &types.AttributeValueMemberS{Value: a.GoogleSub}},
-	})
-	var previous []string
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("read legacy Google links: %w", err)
-		}
-		for _, item := range page.Items {
-			var link model.UserGoogleAccount
-			if err := attributevalue.UnmarshalMap(item, &link); err != nil {
-				return nil, err
-			}
-			if link.UserID != a.UserID {
-				previous = append(previous, link.UserID)
-			} else if !link.ConnectedAt.IsZero() {
-				a.ConnectedAt = link.ConnectedAt
-			}
-		}
-	}
-	return previous, nil
 }
