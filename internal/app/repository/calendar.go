@@ -8,10 +8,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/imano-project/backend/internal/app/model"
 )
 
 type Calendar struct {
@@ -66,31 +64,4 @@ func (r *Calendar) ConsumeCalendarState(ctx context.Context, state, userID strin
 		return "", errors.New("missing code verifier")
 	}
 	return verifier.Value, nil
-}
-
-func (r *Calendar) SaveGoogleAccount(ctx context.Context, a model.UserGoogleAccount) (time.Time, error) {
-	item, err := attributevalue.MarshalMap(a)
-	if err != nil {
-		return time.Time{}, err
-	}
-	out, err := r.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:        aws.String(r.accountsTable),
-		Key:              map[string]types.AttributeValue{"userId": item["userId"], "googleSub": item["googleSub"]},
-		ReturnValues:     types.ReturnValueUpdatedNew,
-		UpdateExpression: aws.String("SET refreshToken = :token, connectedAt = if_not_exists(connectedAt, :connected), updatedAt = :updated"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":token": item["refreshToken"], ":connected": item["connectedAt"], ":updated": item["updatedAt"],
-		},
-	})
-	if err != nil {
-		return time.Time{}, err
-	}
-	var connected time.Time
-	if err := attributevalue.Unmarshal(out.Attributes["connectedAt"], &connected); err != nil {
-		return time.Time{}, err
-	}
-	if connected.IsZero() {
-		return time.Time{}, errors.New("missing connectedAt")
-	}
-	return connected, nil
 }

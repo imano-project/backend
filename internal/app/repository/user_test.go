@@ -127,6 +127,7 @@ func TestAnonymousUsersDynamoDBLocal(t *testing.T) {
 		accountKey := userKey(id)
 		accountKey["googleSub"] = &types.AttributeValueMemberS{Value: a.GoogleSub}
 		cleanup(t, calendar.accountsTable, accountKey)
+		cleanup(t, repo.tokensTable, googleOwnerKey(a.GoogleSub))
 		for i := 0; i < 2; i++ {
 			a.ConnectedAt = now.Add(time.Duration(i) * time.Second)
 			a.UpdatedAt = a.ConnectedAt
