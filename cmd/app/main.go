@@ -13,7 +13,7 @@ import (
 	"github.com/imano-project/backend/internal/platform/httpserver"
 )
 
-// main は設定を読み込み、開発環境向けの匿名登録ルートを必要に応じて登録して、アプリの HTTP サーバーを起動する。
+// main は設定を読み込み、開発環境向けのルートを必要に応じて登録して、アプリの HTTP サーバーを起動する。
 func main() {
 	cfg := config.Load()
 	server := httpserver.New()
@@ -30,6 +30,9 @@ func main() {
 		}
 		users := repository.NewAnonymousUsers(clients.DynamoDB, cfg.AppTable, cfg.UsersTable)
 		handler.RegisterLocalRoutes(server, service.NewRegistration(users))
+		calendarRepo := repository.NewCalendar(users, cfg.UserGoogleAccountsTable)
+		calendar := service.NewCalendar(calendarRepo, cfg.GoogleClientID, cfg.GoogleRedirectURI, cfg.GoogleClientSecret, cfg.GoogleTokenKey)
+		handler.RegisterCalendarRoutes(server, calendar)
 	}
 
 	if err := httpserver.Run(server, cfg.HTTPAddress); err != nil {

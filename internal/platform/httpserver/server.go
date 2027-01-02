@@ -19,8 +19,8 @@ func New() *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.Use(middleware.Recover(), middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
-		LogStatus:   true,
-		LogURI:      true,
+		LogStatus: true,
+
 		LogError:    true,
 		HandleError: true,
 		LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
@@ -28,7 +28,7 @@ func New() *echo.Echo {
 				c.Logger().Errorf("status=%d path=%s error=%v", v.Status, c.Request().URL.Path, v.Error)
 				return nil
 			}
-			c.Logger().Infof("status=%d uri=%s error=%v", v.Status, v.URI, v.Error)
+			c.Logger().Infof("status=%d path=%s error=%v", v.Status, c.Request().URL.Path, v.Error)
 			return nil
 		},
 	}))

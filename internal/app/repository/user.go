@@ -54,3 +54,25 @@ func (r *AnonymousUsers) Create(ctx context.Context, user model.User, tokenHash 
 	}
 	return nil
 }
+
+// UserIDByTokenHash は未登録のトークンの場合、空のユーザーIDを返す。
+func (r *AnonymousUsers) UserIDByTokenHash(ctx context.Context, hash string) (string, error) {
+	result, err := r.db.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(r.tokensTable), ConsistentRead: aws.Bool(true),
+		Key: map[string]types.AttributeValue{
+			"PK": &types.AttributeValueMemberS{Value: "AUTH_TOKEN#" + hash},
+			"SK": &types.AttributeValueMemberS{Value: "USER"},
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("get anonymous token: %w", err)
+	}
+	if result.Item == nil {
+		return "", nil
+	}
+	id, ok := result.Item[userIDAttribute].(*types.AttributeValueMemberS)
+	if !ok || id.Value == "" {
+		return "", fmt.Errorf("missing user ID on anonymous token")
+	}
+	return id.Value, nil
+}

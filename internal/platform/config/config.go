@@ -4,6 +4,10 @@ import "os"
 
 // Config contains infrastructure settings; credentials use the AWS SDK default chain.
 type Config struct {
+	GoogleClientSecret      string
+	GoogleTokenKey          string
+	GoogleClientID          string
+	GoogleRedirectURI       string
 	HTTPAddress             string
 	DynamoDBEndpoint        string
 	S3Endpoint              string
@@ -19,6 +23,10 @@ type Config struct {
 
 func Load() Config {
 	return Config{
+		GoogleClientSecret:      os.Getenv("GOOGLE_CLIENT_SECRET"),
+		GoogleTokenKey:          os.Getenv("GOOGLE_TOKEN_KEY"),
+		GoogleClientID:          os.Getenv("GOOGLE_CLIENT_ID"),
+		GoogleRedirectURI:       os.Getenv("GOOGLE_REDIRECT_URI"),
 		HTTPAddress:             value("HTTP_ADDR", ":8080"),
 		DynamoDBEndpoint:        os.Getenv("DYNAMODB_ENDPOINT"),
 		S3Endpoint:              os.Getenv("S3_ENDPOINT"),
